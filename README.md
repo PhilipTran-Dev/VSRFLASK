@@ -122,7 +122,10 @@ Backend cần sử dụng bảng này để ánh xạ từ ID sang tên tiếng 
     * Khoảng cách giữa 2 lần gửi cho cùng 1 loại biển là 4.0 giây.
 * __Audio__: Đồng thời với việc gửi API, Client sẽ phát file .mp3 tương ứng với ID biển báo ngay lập tức qua loa của thiết bị.
 
-### 7. Yêu cầu cài đặt (Dành cho Dev muốn chạy thử).
+### 7. Cách sử dụng luồng video cho trang web HTML khác thông qua thẻ img: 
+``<img src="http://localhost:5000/video_feed" style="width: 640px; height: 480px;" />``
+
+### 8. Yêu cầu cài đặt (Dành cho Dev muốn chạy thử).
 * Để chạy client giả lập hoặc test luồng dữ liệu:
     * Cài đặt Python 3.9+
     * Cài đặt thư viện:

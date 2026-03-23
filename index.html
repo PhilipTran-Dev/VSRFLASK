@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VSR - Nhận Diện Biển Báo</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background: #0a0a0a;
+            color: #fff;
+            font-family: monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 12px;
+        }
+
+        h2 {
+            font-size: 1rem;
+            letter-spacing: 0.15em;
+            color: #00e5ff;
+            margin-bottom: 12px;
+            text-transform: uppercase;
+        }
+
+        #btn-start {
+            width: 100%;
+            max-width: 640px;
+            padding: 18px;
+            font-size: 1.1rem;
+            font-weight: bold;
+            background: #00e5ff;
+            color: #000;
+            border: none;
+            border-radius: 10px;
+            margin-bottom: 12px;
+            cursor: pointer;
+        }
+
+        #btn-start:active {
+            opacity: 0.8;
+        }
+
+        #viewport {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+            background: #111;
+            border-radius: 8px;
+            overflow: hidden;
+            aspect-ratio: 4/3;
+        }
+
+        #video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+
+        #boxCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+
+        #log {
+            width: 100%;
+            max-width: 640px;
+            margin-top: 10px;
+            background: #111;
+            border-radius: 8px;
+            padding: 10px;
+            font-size: 12px;
+            line-height: 1.9;
+            max-height: 160px;
+            overflow-y: auto;
+            color: #aaa;
+        }
+
+        .ok {
+            color: #00e5ff;
+        }
+
+        .det {
+            color: #39ff14;
+        }
+
+        .err {
+            color: #ff4444;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>🚦 VSR — Nhận Diện Biển Báo</h2>
+
+    <button id="btn-start" onclick="startCamera()">▶ Bấm để bật camera</button>
+
+    <div id="viewport">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="boxCanvas"></canvas>
+    </div>
+
+    <div id="log">⏳ Chờ bấm nút...</div>
+    <canvas id="captureCanvas" hidden></canvas>
+
+    <script>
+        const video = document.getElementById('video');
+        const boxCanvas = document.getElementById('boxCanvas');
+        const boxCtx = boxCanvas.getContext('2d');
+        const captureCanvas = document.getElementById('captureCanvas');
+        const logEl = document.getElementById('log');
+        const btn = document.getElementById('btn-start');
+
+        const audioCache = {};
+
+        function log(msg, cls = '') {
+            const line = document.createElement('div');
+            if (cls) line.className = cls;
+            line.textContent = '› ' + msg;
+            logEl.appendChild(line);
+            logEl.scrollTop = logEl.scrollHeight;
+            while (logEl.children.length > 60) logEl.removeChild(logEl.firstChild);
+        }
+
+        // ── PHÁT ÂM THANH ────────────────────────────────────────────
+        function playSound(soundFile) {
+            if (!audioCache[soundFile]) {
+                audioCache[soundFile] = new Audio('/sounds/' + soundFile);
+                audioCache[soundFile].preload = 'auto';
+            }
+            const audio = audioCache[soundFile];
+            audio.currentTime = 0;
+            audio.play().catch(() => {
+                // Fallback: đọc tên biển bằng giọng nói nếu file bị chặn
+                if ('speechSynthesis' in window) {
+                    const name = soundFile.replace('.mp3', '');
+                    const u = new SpeechSynthesisUtterance(name);
+                    u.lang = 'vi-VN';
+                    window.speechSynthesis.cancel();
+                    window.speechSynthesis.speak(u);
+                }
+            });
+        }
+
+        // ── VẼ BOUNDING BOX ──────────────────────────────────────────
+        function drawBoxes(detections, fw, fh) {
+            boxCanvas.width = fw;
+            boxCanvas.height = fh;
+            boxCtx.clearRect(0, 0, fw, fh);
+
+            detections.forEach(d => {
+                const { x1, y1, x2, y2 } = d.box;
+                const pct = Math.round(d.confidence * 100);
+                const text = d.label + ' ' + pct + '%';
+
+                // Khung xanh lá bao quanh biển báo
+                boxCtx.strokeStyle = '#00ff00';
+                boxCtx.lineWidth = 3;
+                boxCtx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+                // Nền label
+                boxCtx.font = 'bold 15px monospace';
+                const tw = boxCtx.measureText(text).width;
+                boxCtx.fillStyle = '#00ff00';
+                boxCtx.fillRect(x1, y1 - 22, tw + 12, 22);
+
+                // Chữ label
+                boxCtx.fillStyle = '#000';
+                boxCtx.fillText(text, x1 + 6, y1 - 6);
+            });
+        }
+
+        // ── GỬI FRAME LÊN SERVER ─────────────────────────────────────
+        function startSending() {
+            log('📷 ' + video.videoWidth + 'x' + video.videoHeight + ' — Đang nhận diện...', 'ok');
+
+            let isSending = false; // Khóa — chỉ 1 request tại 1 thời điểm
+
+            setInterval(() => {
+                if (video.videoWidth === 0) return;
+                if (isSending) return;
+
+                // Resize về 640x480 — nhỏ hơn = gửi nhanh hơn qua mạng
+                captureCanvas.width = 640;
+                captureCanvas.height = 480;
+                captureCanvas.getContext('2d').drawImage(video, 0, 0, 640, 480);
+
+                captureCanvas.toBlob(blob => {
+                    if (!blob) return;
+                    isSending = true;
+
+                    const form = new FormData();
+                    form.append('frame', blob, 'frame.jpg');
+
+                    fetch('/detect', { method: 'POST', body: form })
+                        .then(r => r.json())
+                        .then(data => {
+                            if (data.detections && data.detections.length > 0) {
+                                drawBoxes(data.detections, 640, 480);
+                                data.detections.forEach(d => {
+                                    const pct = Math.round(d.confidence * 100);
+                                    log('🚸 ' + d.label + ' (' + pct + '%)', 'det');
+                                    if (d.shouldAlert) playSound(d.soundFile);
+                                });
+                            } else {
+                                boxCtx.clearRect(0, 0, boxCanvas.width, boxCanvas.height);
+                            }
+                        })
+                        .catch(e => log('❌ ' + e.message, 'err'))
+                        .finally(() => { isSending = false; });
+
+                }, 'image/jpeg', 0.95); // Chất lượng cao hơn để model nhận diện tốt hơn
+
+            }, 400);
+        }
+
+        // ── BẮT ĐẦU CAMERA ───────────────────────────────────────────
+        async function startCamera() {
+            btn.style.display = 'none';
+
+            // ✅ Unlock audio iOS ngay trong gesture context (lúc user bấm nút)
+            // Nếu không làm bước này iOS sẽ chặn audio.play() sau này
+            const unlockAudio = new Audio();
+            unlockAudio.src = 'data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4LjI5LjEwMAAAAAAAAAAAAAAA//OEAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAABAAABIADAwMDAwMDAwMDA//MUZAAAAAGkAAAAAAAAA0gAAAAATEFN';
+            unlockAudio.play().catch(() => { });
+
+            log('Đang xin quyền camera...');
+
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: 'environment' } },
+                    audio: false
+                });
+                log('✅ Camera sau OK', 'ok');
+            } catch (e) {
+                log('Thử camera mặc định... ' + e.message);
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    log('✅ Camera mặc định OK', 'ok');
+                } catch (e2) {
+                    log('❌ Không mở được camera: ' + e2.message, 'err');
+                    btn.style.display = 'block';
+                    return;
+                }
+            }
+
+            video.srcObject = stream;
+
+            try {
+                await video.play();
+                log('✅ Camera đang chạy!', 'ok');
+            } catch (e) {
+                log('❌ play() lỗi: ' + e.message, 'err');
+                return;
+            }
+
+            // ✅ Kiểm tra readyState ngay — không chờ event có thể đã bị bỏ lỡ
+            if (video.readyState >= 1) {
+                startSending();
+            } else {
+                video.addEventListener('loadedmetadata', () => startSending(), { once: true });
+            }
+        }
+    </script>
+
+</body>
+
+</html>
